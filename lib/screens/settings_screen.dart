@@ -6,7 +6,6 @@ import '../services/cloud_sync_service.dart';
 import '../services/storage_service.dart';
 import '../widgets/msm_cohost_lock_card.dart';
 
-
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -37,8 +36,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _loadAll() async {
-    final unlocked = await CloudSyncService.isMasterDataUnlocked();
-    final host = await CloudSyncService.isHostMode();
+    await CloudSyncService.isMasterDataUnlocked();
+    await CloudSyncService.isHostMode();
     final bloks = await StorageService.getBlokMasterList();
     final pems = await StorageService.getPemanenList();
     final mands = await StorageService.getMandorList();
@@ -159,9 +158,104 @@ class _SettingsScreenState extends State<SettingsScreen>
               controller: kodeCtrl,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
-                labelText: 'Kode Blok (Misal: A01)',
+                labelText: 'Kode Blok (Misal: MSM-A01)',
                 border: OutlineInputBorder(),
               ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: bjrCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'BJR (kg/jjg)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final kode = kodeCtrl.text.trim().toUpperCase();
+              final bjr =
+                  double.tryParse(bjrCtrl.text.trim().replaceAll(',', '.')) ??
+                      0;
+              if (kode.isEmpty) return;
+              if (isEdit) {
+                _blokList[editIndex] =
+                    BlokMasterConfig(kodeBlok: kode, bjr: bjr);
+              } else {
+                _blokList.add(BlokMasterConfig(kodeBlok: kode, bjr: bjr));
+              }
+              await StorageService.saveBlokMasterList(_blokList);
+              await CloudSyncService.pushMasterDataToCloud();
+              if (ctx.mounted) Navigator.pop(ctx);
+              setState(() {});
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _tambahTextDialog(
+      String title, String hint, Future<void> Function(String) onSave) async {
+    final ctrl = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          decoration: InputDecoration(
+            hintText: hint,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final val = ctrl.text.trim();
+              if (val.isEmpty) return;
+              await onSave(val);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _tambahKategoriDialog() async {
+    final namaCtrl = TextEditingController();
+    final satuanCtrl = TextEditingController(text: 'Ha');
+    JenisTemplate selectedTemplate = JenisTemplate.values.first;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: const Text('Tambah Jenis Pekerjaan'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: namaCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nama Pekerjaan (Misal: Chemis)',
+                  border: OutlineInputBorder(),
+                  ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -318,6 +412,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        backgroundColor: const Color(0xFF0F3D2E),
+        foregroundColor: Colors.white,
         title: const Text('Master Data & BJR (MSM)'),
         actions: [
           IconButton(
@@ -332,7 +428,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
           IconButton(
             icon: const Icon(Icons.cloud_upload_rounded),
-            tooltip: 'Upload Master Data ke Cloud (Semua Tim)',
+            tooltip: 'Upload Master Data ke Cloud (MSM)',
             onPressed: () async {
               final ok = await CloudSyncService.pushMasterDataToCloud();
               if (!mounted) return;
@@ -340,7 +436,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 SnackBar(
                   backgroundColor: ok ? const Color(0xFF15803D) : Colors.red,
                   content: Text(ok
-                      ? 'Master Data & BJR berhasil di-upload ke Cloud untuk semua tim!'
+                      ? 'Master Data & BJR berhasil di-upload ke Cloud MSM!'
                       : 'Gagal upload Master Data: ${CloudSyncService.lastSyncError}'),
                 ),
               );
@@ -350,8 +446,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         bottom: TabBar(
           controller: _tabCtrl,
           isScrollable: true,
-          indicatorColor: const Color(0xFFFACC15),
-          labelColor: Colors.white,
+          indicatorColor: const Color(0xFFD4AF37),
+          labelColor: const Color(0xFFFACC15),
           unselectedLabelColor: Colors.white70,
           tabs: const [
             Tab(text: 'Blok & BJR'),
@@ -362,150 +458,168 @@ class _SettingsScreenState extends State<SettingsScreen>
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabCtrl,
+      body: Column(
         children: [
-          // TAB 1: BLOK & BJR
-          ListView(
-            padding: const EdgeInsets.all(14),
-            children: [
-              ElevatedButton.icon(
-                onPressed: () => _blokDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text('Tambah Blok & Setting BJR'),
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF1B5E20),
-                    foregroundColor: Colors.white),
-              ),
-              const SizedBox(height: 12),
-              ..._blokList.asMap().entries.map((entry) {
-                final b = entry.value;
-                return Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.grid_on_rounded,
-                        color: Color(0xFF1B5E20)),
-                    title: Text('Blok ${b.kodeBlok}',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text('BJR: ${b.bjr.toStringAsFixed(2)} kg/jjg'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Edit BJR',
-                          icon: const Icon(Icons.edit, color: Colors.orange),
-                          onPressed: () => _blokDialog(editIndex: entry.key),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          onPressed: () async {
-                            _blokList.removeAt(entry.key);
-                            await StorageService.saveBlokMasterList(_blokList);
-                            await CloudSyncService.pushMasterDataToCloud();
-                            setState(() {});
-                          },
-                        ),
-                      ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 12, 14, 4),
+            child: MsmCohostLockCard(),
+          ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabCtrl,
+              children: [
+                // TAB 1: BLOK & BJR
+                ListView(
+                  padding: const EdgeInsets.all(14),
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: () => _blokDialog(),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Tambah Blok & Setting BJR'),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1B5E20),
+                          foregroundColor: Colors.white),
                     ),
-                  ),
-                );
-              }),
-            ],
-          ),
+                    const SizedBox(height: 12),
+                    ..._blokList.asMap().entries.map((entry) {
+                      final b = entry.value;
+                      return Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.grid_on_rounded,
+                              color: Color(0xFF1B5E20)),
+                          title: Text('Blok ${b.kodeBlok}',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle:
+                              Text('BJR: ${b.bjr.toStringAsFixed(2)} kg/jjg'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Edit BJR',
+                                icon: const Icon(Icons.edit,
+                                    color: Color(0xFFD4AF37)),
+                                onPressed: () =>
+                                    _blokDialog(editIndex: entry.key),
+                              ),
+                              IconButton(
+                                icon:
+                                    const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () async {
+                                  _blokList.removeAt(entry.key);
+                                  await StorageService.saveBlokMasterList(
+                                      _blokList);
+                                  await CloudSyncService.pushMasterDataToCloud();
+                                  setState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
+                ),
 
-          // TAB 2: PEMANEN
-          _buildSimpleMasterList(
-            items: _pemanenList,
-            icon: Icons.agriculture_rounded,
-            btnLabel: 'Tambah Nama Pemanen',
-            onAdd: () => _tambahTextDialog(
-                'Tambah Pemanen', 'Contoh: Arnoldus', (val) async {
-              _pemanenList.add(val);
-              await StorageService.savePemanenList(_pemanenList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            }),
-            onDelete: (idx) async {
-              _pemanenList.removeAt(idx);
-              await StorageService.savePemanenList(_pemanenList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            },
-          ),
+                // TAB 2: PEMANEN
+                _buildSimpleMasterList(
+                  items: _pemanenList,
+                  icon: Icons.agriculture_rounded,
+                  btnLabel: 'Tambah Nama Pemanen',
+                  onAdd: () => _tambahTextDialog(
+                      'Tambah Pemanen', 'Contoh: Arnoldus', (val) async {
+                    _pemanenList.add(val);
+                    await StorageService.savePemanenList(_pemanenList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  }),
+                  onDelete: (idx) async {
+                    _pemanenList.removeAt(idx);
+                    await StorageService.savePemanenList(_pemanenList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  },
+                ),
 
-          // TAB 3: MANDOR
-          _buildSimpleMasterList(
-            items: _mandorList,
-            icon: Icons.person,
-            btnLabel: 'Tambah Nama Mandor',
-            onAdd: () =>
-                _tambahTextDialog('Tambah Mandor', 'Nama Mandor', (val) async {
-              _mandorList.add(val);
-              await StorageService.saveMandorList(_mandorList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            }),
-            onDelete: (idx) async {
-              _mandorList.removeAt(idx);
-              await StorageService.saveMandorList(_mandorList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            },
-          ),
+                // TAB 3: MANDOR
+                _buildSimpleMasterList(
+                  items: _mandorList,
+                  icon: Icons.person,
+                  btnLabel: 'Tambah Nama Mandor',
+                  onAdd: () => _tambahTextDialog(
+                      'Tambah Mandor', 'Nama Mandor', (val) async {
+                    _mandorList.add(val);
+                    await StorageService.saveMandorList(_mandorList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  }),
+                  onDelete: (idx) async {
+                    _mandorList.removeAt(idx);
+                    await StorageService.saveMandorList(_mandorList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  },
+                ),
 
-          // TAB 4: KOPERASI
-          _buildSimpleMasterList(
-            items: _koperasiList,
-            icon: Icons.business,
-            btnLabel: 'Tambah Koperasi / Afdeling',
-            onAdd: () => _tambahTextDialog(
-                'Tambah Koperasi / Unit', 'Contoh: KOP. BSP', (val) async {
-              _koperasiList.add(val);
-              await StorageService.saveKoperasiList(_koperasiList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            }),
-            onDelete: (idx) async {
-              _koperasiList.removeAt(idx);
-              await StorageService.saveKoperasiList(_koperasiList);
-              await CloudSyncService.pushMasterDataToCloud();
-              setState(() {});
-            },
-          ),
+                // TAB 4: KOPERASI
+                _buildSimpleMasterList(
+                  items: _koperasiList,
+                  icon: Icons.business,
+                  btnLabel: 'Tambah Koperasi / Unit MSM',
+                  onAdd: () => _tambahTextDialog(
+                      'Tambah Koperasi / Unit', 'Contoh: KOP. MSM', (val) async {
+                    _koperasiList.add(val);
+                    await StorageService.saveKoperasiList(_koperasiList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  }),
+                  onDelete: (idx) async {
+                    _koperasiList.removeAt(idx);
+                    await StorageService.saveKoperasiList(_koperasiList);
+                    await CloudSyncService.pushMasterDataToCloud();
+                    setState(() {});
+                  },
+                ),
 
-          // TAB 5: JENIS PEKERJAAN
-          ListView(
-            padding: const EdgeInsets.all(14),
-            children: [
-              ElevatedButton.icon(
-                onPressed: _tambahKategoriDialog,
-                icon: const Icon(Icons.add),
-                label: const Text('Tambah Jenis Pekerjaan Baru'),
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF1B5E20),
-                    foregroundColor: Colors.white),
-              ),
-              const SizedBox(height: 12),
-              ..._kategoriList.asMap().entries.map((entry) {
-                final k = entry.value;
-                return Card(
-                  child: ListTile(
-                    title: Text(k.nama,
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                        'Format: ${k.template.name} • Satuan: ${k.defaultSatuan}'),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete, color: Colors.red),
-                      onPressed: () async {
-                        _kategoriList.removeAt(entry.key);
-                        await StorageService.saveKategoriList(_kategoriList);
-                        await CloudSyncService.pushMasterDataToCloud();
-                        setState(() {});
-                      },
+                // TAB 5: JENIS PEKERJAAN
+                ListView(
+                  padding: const EdgeInsets.all(14),
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _tambahKategoriDialog,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Tambah Jenis Pekerjaan Baru'),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1B5E20),
+                          foregroundColor: Colors.white),
                     ),
-                  ),
-                );
-              }),
-            ],
+                    const SizedBox(height: 12),
+                    ..._kategoriList.asMap().entries.map((entry) {
+                      final k = entry.value;
+                      return Card(
+                        child: ListTile(
+                          title: Text(k.nama,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle: Text(
+                              'Format: ${k.template.name} • Satuan: ${k.defaultSatuan}'),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete, color: Colors.red),
+                            onPressed: () async {
+                              _kategoriList.removeAt(entry.key);
+                              await StorageService.saveKategoriList(
+                                  _kategoriList);
+                              await CloudSyncService.pushMasterDataToCloud();
+                              setState(() {});
+                            },
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -545,4 +659,4 @@ class _SettingsScreenState extends State<SettingsScreen>
       ],
     );
   }
-}
+ }
