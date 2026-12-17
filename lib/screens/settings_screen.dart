@@ -138,6 +138,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
       ),
     );
+    ctrl.dispose();
   }
 
   Future<void> _blokDialog({int? editIndex}) async {
@@ -195,13 +196,15 @@ class _SettingsScreenState extends State<SettingsScreen>
               await StorageService.saveBlokMasterList(_blokList);
               await CloudSyncService.pushMasterDataToCloud();
               if (ctx.mounted) Navigator.pop(ctx);
-              setState(() {});
+              if (mounted) setState(() {});
             },
             child: const Text('Simpan'),
           ),
         ],
       ),
     );
+    kodeCtrl.dispose();
+    bjrCtrl.dispose();
   }
 
   Future<void> _tambahTextDialog(
@@ -235,101 +238,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
       ),
     );
-  }
-
-  Future<void> _tambahKategoriDialog() async {
-    final namaCtrl = TextEditingController();
-    final satuanCtrl = TextEditingController(text: 'Ha');
-    JenisTemplate selectedTemplate = JenisTemplate.values.first;
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSt) => AlertDialog(
-          title: const Text('Tambah Jenis Pekerjaan'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: namaCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Nama Pekerjaan (Misal: Chemis)',
-                  border: OutlineInputBorder(),
-                  ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: bjrCtrl,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'BJR (kg/jjg)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final kode = kodeCtrl.text.trim().toUpperCase();
-              final bjr =
-                  double.tryParse(bjrCtrl.text.trim().replaceAll(',', '.')) ??
-                      0;
-              if (kode.isEmpty) return;
-              if (isEdit) {
-                _blokList[editIndex] =
-                    BlokMasterConfig(kodeBlok: kode, bjr: bjr);
-              } else {
-                _blokList.add(BlokMasterConfig(kodeBlok: kode, bjr: bjr));
-              }
-              await StorageService.saveBlokMasterList(_blokList);
-              await CloudSyncService.pushMasterDataToCloud();
-              if (ctx.mounted) Navigator.pop(ctx);
-              setState(() {});
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _tambahTextDialog(
-      String title, String hint, Future<void> Function(String) onSave) async {
-    final ctrl = TextEditingController();
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: ctrl,
-          decoration: InputDecoration(
-            hintText: hint,
-            border: const OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final val = ctrl.text.trim();
-              if (val.isEmpty) return;
-              await onSave(val);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
-      ),
-    );
+    ctrl.dispose();
   }
 
   Future<void> _tambahKategoriDialog() async {
@@ -362,7 +271,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<JenisTemplate>(
-                value: selectedTemplate,
+                initialValue: selectedTemplate,
                 decoration: const InputDecoration(
                   labelText: 'Format Form',
                   border: OutlineInputBorder(),
@@ -398,7 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 await StorageService.saveKategoriList(_kategoriList);
                 await CloudSyncService.pushMasterDataToCloud();
                 if (ctx.mounted) Navigator.pop(ctx);
-                setState(() {});
+                if (mounted) setState(() {});
               },
               child: const Text('Simpan'),
             ),
@@ -406,6 +315,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
       ),
     );
+    namaCtrl.dispose();
+    satuanCtrl.dispose();
   }
 
   @override
@@ -510,7 +421,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                   await StorageService.saveBlokMasterList(
                                       _blokList);
                                   await CloudSyncService.pushMasterDataToCloud();
-                                  setState(() {});
+                                  if (mounted) setState(() {});
                                 },
                               ),
                             ],
@@ -531,13 +442,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                     _pemanenList.add(val);
                     await StorageService.savePemanenList(_pemanenList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   }),
                   onDelete: (idx) async {
                     _pemanenList.removeAt(idx);
                     await StorageService.savePemanenList(_pemanenList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   },
                 ),
 
@@ -551,13 +462,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                     _mandorList.add(val);
                     await StorageService.saveMandorList(_mandorList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   }),
                   onDelete: (idx) async {
                     _mandorList.removeAt(idx);
                     await StorageService.saveMandorList(_mandorList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   },
                 ),
 
@@ -571,13 +482,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                     _koperasiList.add(val);
                     await StorageService.saveKoperasiList(_koperasiList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   }),
                   onDelete: (idx) async {
                     _koperasiList.removeAt(idx);
                     await StorageService.saveKoperasiList(_koperasiList);
                     await CloudSyncService.pushMasterDataToCloud();
-                    setState(() {});
+                    if (mounted) setState(() {});
                   },
                 ),
 
@@ -610,7 +521,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                               await StorageService.saveKategoriList(
                                   _kategoriList);
                               await CloudSyncService.pushMasterDataToCloud();
-                              setState(() {});
+                              if (mounted) setState(() {});
                             },
                           ),
                         ),
@@ -631,7 +542,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     required IconData icon,
     required String btnLabel,
     required VoidCallback onAdd,
-    required Function(int) onDelete,
+    required Future<void> Function(int) onDelete,
   }) {
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -659,4 +570,4 @@ class _SettingsScreenState extends State<SettingsScreen>
       ],
     );
   }
- }
+}
