@@ -271,7 +271,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<JenisTemplate>(
-                initialValue: selectedTemplate,
+                Value: selectedTemplate,
                 decoration: const InputDecoration(
                   labelText: 'Format Form',
                   border: OutlineInputBorder(),
