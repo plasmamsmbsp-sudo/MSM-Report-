@@ -1,0 +1,19 @@
+    signingConfigs {
+        release {
+            def keystoreFile = file("keystore/plasma-release.jks")
+            if (keystoreFile.exists()) {
+                storeFile keystoreFile
+                storePassword "plasma123456"
+                keyAlias "plasma_key"
+                keyPassword "plasma123456"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
