@@ -20,5 +20,5 @@ class MsmCloudSyncGuard {
   static String get produksiTable => MsmIsolationConfig.tableProduksi;
   static String get perawatanTable => MsmIsolationConfig.tablePerawatan;
   static String get ipdTable => MsmIsolationConfig.tableIpd;
-  static String get auditTable => MsmIsolationConfig.tableAudit;
+  static String get auditTable => 'msm_cohost_audit_log';
 }
