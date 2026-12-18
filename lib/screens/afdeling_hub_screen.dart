@@ -51,10 +51,7 @@ class _AfdelingHubScreenState extends State<AfdelingHubScreen> {
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => HomeScreen(
-          afdelingId: profile.id,
-          afdelingNama: profile.nama,
-        ),
+        builder: (_) => const HomeScreen(),
       ),
     );
     _load();
