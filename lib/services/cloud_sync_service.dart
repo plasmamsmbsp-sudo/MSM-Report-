@@ -8,14 +8,55 @@ import 'host_bsp_lock_service.dart';
 import 'storage_service.dart';
 
 class CloudSyncService {
+  static const String _envSupabaseUrl = String.fromEnvironment('SUPABASE_URL');
+  static const String _envSupabaseAnonKey =
+      String.fromEnvironment('SUPABASE_ANON_KEY');
+
+  static const String _keySupabaseUrl = 'cloud_supabase_url_v1';
+  static const String _keySupabaseAnonKey = 'cloud_supabase_anon_key_v1';
+
   static const String _keyDeviceUserName = 'cloud_device_user_name_v1';
   static const String _keyHostMode = 'cloud_host_mode_v1';
   static const String _keyHostPinHash = 'msm_host_pin_hash_v1';
   static const String _keyHideBsp = 'msm_host_hide_bsp_v1';
   static String lastSyncError = '';
 
-  static Future<String> getCloudUrl() async => '';
-  static Future<String> getAnonKey() async => '';
+  static String _normalizeUrl(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.endsWith('/')) {
+      return cleaned.substring(0, cleaned.length - 1);
+    }
+    return cleaned;
+  }
+
+  static Future<String> getCloudUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = (prefs.getString(_keySupabaseUrl) ?? '').trim();
+    if (saved.isNotEmpty) return _normalizeUrl(saved);
+    return _normalizeUrl(_envSupabaseUrl.trim());
+  }
+
+  static Future<String> getAnonKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = (prefs.getString(_keySupabaseAnonKey) ?? '').trim();
+    if (saved.isNotEmpty) return saved;
+    return _envSupabaseAnonKey.trim();
+  }
+
+  static Future<void> saveCloudConfig({
+    required String url,
+    required String anonKey,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keySupabaseUrl, _normalizeUrl(url));
+    await prefs.setString(_keySupabaseAnonKey, anonKey.trim());
+  }
+
+  static Future<void> clearCloudConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keySupabaseUrl);
+    await prefs.remove(_keySupabaseAnonKey);
+  }
 
   static Future<String> getDeviceUserName() async {
     final prefs = await SharedPreferences.getInstance();
@@ -100,6 +141,7 @@ class CloudSyncService {
         'Content-Type': 'application/json',
         'apikey': key,
         'Authorization': 'Bearer $key',
+        'Prefer': 'resolution=merge-duplicates,return=minimal',
       };
 
   static Future<void> _applyMasterMap(
@@ -185,7 +227,7 @@ class CloudSyncService {
           )
           .timeout(const Duration(seconds: 15));
 
-      if (res.statusCode == 200 || res.statusCode == 201) {
+      if (res.statusCode == 200 || res.statusCode == 201 || res.statusCode == 204) {
         lastSyncError = '';
         return true;
       }
@@ -231,7 +273,7 @@ class CloudSyncService {
           )
           .timeout(const Duration(seconds: 15));
 
-      if (res.statusCode == 200 || res.statusCode == 201) {
+      if (res.statusCode == 200 || res.statusCode == 201 || res.statusCode == 204) {
         lastSyncError = '';
         return true;
       }
@@ -251,6 +293,7 @@ class CloudSyncService {
       final url = await getCloudUrl();
       final key = await getAnonKey();
       if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
+        lastSyncError = 'URL/Key Supabase kosong';
         return false;
       }
 
@@ -260,13 +303,21 @@ class CloudSyncService {
         return false;
       }
 
-      final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi?id=eq.$id');
+      final endpoint = Uri.parse(
+        '$url/rest/v1/laporan_realisasi?id=eq.${Uri.encodeComponent(id)}',
+      );
       final res = await http
           .delete(endpoint, headers: _headers(key))
           .timeout(const Duration(seconds: 15));
 
-      return res.statusCode == 200 || res.statusCode == 204;
-    } catch (_) {
+      if (res.statusCode == 200 || res.statusCode == 204) {
+        lastSyncError = '';
+        return true;
+      }
+      lastSyncError = 'HTTP ${res.statusCode}: ${res.body}';
+      return false;
+    } catch (e) {
+      lastSyncError = e.toString();
       return false;
     }
   }
@@ -296,7 +347,12 @@ class CloudSyncService {
       }
 
       lastSyncError = '';
-      final rows = json.decode(res.body) as List;
+      final decoded = json.decode(res.body);
+      if (decoded is! List) {
+        lastSyncError = 'Format respons Supabase tidak valid';
+        return -1;
+      }
+
       final localList = await StorageService.getLaporanList(afdelingId: id);
       final Map<String, RealisasiLaporan> mergedMap = {
         for (final item in localList) item.id: item,
@@ -306,7 +362,8 @@ class CloudSyncService {
       final legacyMasterKey = id == 'msm' ? 'master_data_config' : '';
 
       int updatedCount = 0;
-      for (final row in rows) {
+      for (final row in decoded) {
+        if (row is! Map) continue;
         final rowId = row['id']?.toString() ?? '';
         final rawPayload = row['payload'];
         if (rawPayload == null || rawPayload is! Map) continue;
@@ -325,9 +382,10 @@ class CloudSyncService {
           continue;
         }
 
-        final payloadAfd = AfdelingRegistryService.normalizeId(
-          payloadMap['afdelingId']?.toString() ?? '',
-        );
+        final rawAfd = payloadMap['afdelingId']?.toString().trim() ?? '';
+        final payloadAfd = rawAfd.isNotEmpty
+            ? AfdelingRegistryService.normalizeId(rawAfd)
+            : '';
         final matchesAfdeling = payloadAfd.isNotEmpty
             ? payloadAfd == id
             : (id == 'msm' && !_isBspLaporanMap(payloadMap)) ||
@@ -336,7 +394,12 @@ class CloudSyncService {
         if (!matchesAfdeling) continue;
         if (id == 'bsp' && !allowed) continue;
 
-        final cloudItem = RealisasiLaporan.fromMap(payloadMap);
+        final RealisasiLaporan cloudItem;
+        try {
+          cloudItem = RealisasiLaporan.fromMap(payloadMap);
+        } catch (_) {
+          continue;
+        }
         cloudItem.isLockedByHost =
             row['is_locked'] == true || cloudItem.isLockedByHost;
 
