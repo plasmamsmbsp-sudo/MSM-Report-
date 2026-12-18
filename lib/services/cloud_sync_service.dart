@@ -10,6 +10,9 @@ class CloudSyncService {
   static const String _masterRecordId = 'master_data_config';
   static const String _keyDeviceUserName = 'cloud_device_user_name_v1';
   static const String _keyHostMode = 'cloud_host_mode_v1';
+  static const String _keyHostPin = 'host_bsp_pin_v1';
+  static const String _keyBspHidden = 'host_bsp_hidden_v1';
+  static const String _defaultHostPin = '9901';
   static String lastSyncError = '';
 
   static Future<String> getCloudUrl() async => '';
@@ -29,6 +32,11 @@ class CloudSyncService {
     );
   }
 
+  static Future<String> _getHostPin() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyHostPin) ?? _defaultHostPin;
+  }
+
   static Future<bool> isHostMode() async {
     await HostBspLockService.ensureInitialized();
     final prefs = await SharedPreferences.getInstance();
@@ -41,24 +49,26 @@ class CloudSyncService {
     await HostBspLockService.ensureInitialized();
     final clean = pin.trim();
     if (clean.isEmpty) return;
-    await HostBspLockService.setPin(clean);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyHostPin, clean);
   }
 
   static Future<void> disableHostMode() async {
     await HostBspLockService.ensureInitialized();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyHostMode, false);
+    await prefs.setBool(_keyBspHidden, true);
     await AfdelingLockService.setUnlocked(AfdelingCode.bsp, false);
-    await HostBspLockService.lockBsp();
   }
 
   static Future<bool> verifyAndEnableHost(String pin) async {
     await HostBspLockService.ensureInitialized();
-    final ok = await HostBspLockService.verifyPin(pin.trim());
-    if (!ok) return false;
+    final clean = pin.trim();
+    final expected = await _getHostPin();
+    if (clean.isEmpty || clean != expected) return false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyHostMode, true);
-    await HostBspLockService.unlockBsp(pin.trim());
+    await prefs.setBool(_keyBspHidden, false);
     await AfdelingLockService.setUnlocked(AfdelingCode.bsp, true);
     return true;
   }
