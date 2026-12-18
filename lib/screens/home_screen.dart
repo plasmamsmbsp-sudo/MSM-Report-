@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/ops_models.dart';
+import '../services/afdeling_registry_service.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/excel_rapor_service.dart';
 import '../services/excel_service.dart';
@@ -10,6 +11,7 @@ import '../services/wa_formatter_service.dart';
 import '../widgets/poster_generator_sheet.dart';
 import '../widgets/sync_laporan_dialog.dart';
 import 'absensi_kemandoran_hub_screen.dart';
+import 'afdeling_hub_screen.dart';
 import 'crash_program_menu_button.dart';
 import 'input_realisasi_screen.dart';
 import 'material_work_home_screen.dart';
@@ -17,7 +19,14 @@ import 'rapor_panen_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final String? afdelingId;
+  final String? afdelingNama;
+
+  const HomeScreen({
+    super.key,
+    this.afdelingId,
+    this.afdelingNama,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -35,6 +44,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isSyncing = false;
   bool _isQuickExcel = false;
   String _userName = 'Tim Lapangan';
+  String _activeAfdelingId = 'msm';
+  String _activeAfdelingNama = 'Plasma MSM';
 
   String _fmtInt(num v) => NumberFormat('#,##0', 'id_ID').format(v.round());
   String _fmtDec(num v) => NumberFormat('#,##0.##', 'id_ID').format(v);
@@ -45,15 +56,31 @@ class _HomeScreenState extends State<HomeScreen> {
     _initAll();
   }
 
+  Future<void> _syncActiveAfdeling() async {
+    if (widget.afdelingId != null && widget.afdelingId!.trim().isNotEmpty) {
+      await AfdelingRegistryService.setActiveAfdelingId(widget.afdelingId!);
+    }
+    final active = await AfdelingRegistryService.getActiveAfdeling();
+    _activeAfdelingId = active.id;
+    _activeAfdelingNama =
+        (widget.afdelingNama != null && widget.afdelingNama!.trim().isNotEmpty)
+            ? widget.afdelingNama!.trim()
+            : active.nama;
+  }
+
   Future<void> _initAll() async {
+    await _syncActiveAfdeling();
     await _loadData();
     await _syncCloud(silent: true);
   }
-    Future<void> _loadData() async {
-    final laps = await StorageService.getLaporanList();
-    final kats = await StorageService.getKategoriList();
-    final bloks = await StorageService.getBlokMasterList();
-    final kops = await StorageService.getKoperasiList();
+
+  Future<void> _loadData() async {
+    await _syncActiveAfdeling();
+    final afdId = _activeAfdelingId;
+    final laps = await StorageService.getLaporanList(afdelingId: afdId);
+    final kats = await StorageService.getKategoriList(afdelingId: afdId);
+    final bloks = await StorageService.getBlokMasterList(afdelingId: afdId);
+    final kops = await StorageService.getKoperasiList(afdelingId: afdId);
     final host = await CloudSyncService.isHostMode();
     final uName = await CloudSyncService.getDeviceUserName();
 
@@ -81,7 +108,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _bukaModulAbsensi() async {
     final unitAktif =
         _filterUnit.trim().isEmpty || _filterUnit.toUpperCase() == 'SEMUA'
-            ? 'Plasma BSP'
+            ? _activeAfdelingNama
             : _filterUnit.trim();
 
     String koperasi = unitAktif;
@@ -131,7 +158,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _syncCloud({bool silent = false}) async {
     if (_isSyncing) return;
     setState(() => _isSyncing = true);
-    final count = await CloudSyncService.pullAndMergeFromCloud();
+    final count = await CloudSyncService.pullAndMergeFromCloud(
+      afdelingId: _activeAfdelingId,
+    );
     await _loadData();
     if (!mounted) return;
     setState(() => _isSyncing = false);
@@ -150,14 +179,15 @@ class _HomeScreenState extends State<HomeScreen> {
               count >= 0 ? const Color(0xFF065F46) : Colors.orange.shade800,
           content: Text(
             count >= 0
-                ? 'Sinkronisasi Real-Time Berhasil ($count data diperbarui)'
+                ? 'Sinkronisasi $_activeAfdelingNama Berhasil ($count data diperbarui)'
                 : 'Gagal terhubung ke server.$errDetail',
           ),
         ),
       );
     }
   }
-    Future<void> _toggleHostModeDialog() async {
+
+  Future<void> _toggleHostModeDialog() async {
     if (_isHost) {
       final action = await showDialog<String>(
         context: context,
@@ -253,7 +283,7 @@ class _HomeScreenState extends State<HomeScreen> {
               obscureText: true,
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(
-                labelText: 'Masukkan PIN Host (Default: 1234)',
+                labelText: 'Masukkan PIN Host (Default: 9901)',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -312,8 +342,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     lap.isLockedByHost = !lap.isLockedByHost;
     lap.updatedAtIso = DateTime.now().toIso8601String();
-    await StorageService.saveLaporan(lap);
-    await CloudSyncService.pushLaporanToCloud(lap);
+    await StorageService.saveLaporan(lap, afdelingId: _activeAfdelingId);
+    await CloudSyncService.pushLaporanToCloud(lap, afdelingId: _activeAfdelingId);
     await _loadData();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -358,12 +388,16 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (ok == true) {
-      await StorageService.deleteLaporan(lap.id);
-      await CloudSyncService.deleteLaporanFromCloud(lap.id);
+      await StorageService.deleteLaporan(lap.id, afdelingId: _activeAfdelingId);
+      await CloudSyncService.deleteLaporanFromCloud(
+        lap.id,
+        afdelingId: _activeAfdelingId,
+      );
       await _loadData();
     }
   }
-    void _kirimTeksWA(RealisasiLaporan lap) {
+
+  void _kirimTeksWA(RealisasiLaporan lap) {
     final text = WaFormatterService.generateWhatsAppText(lap);
     Share.share(text);
   }
@@ -379,7 +413,7 @@ class _HomeScreenState extends State<HomeScreen> {
             initialTanggal: lap.tanggal,
             initialKoperasi: lap.koperasi.trim().isNotEmpty
                 ? lap.koperasi.trim()
-                : 'Plasma BSP',
+                : _activeAfdelingNama,
             initialEstate: 'PT.STN',
           ),
         ),
@@ -447,7 +481,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) setState(() => _isQuickExcel = false);
     }
   }
-    void _tampilkanOpsiLaporan(RealisasiLaporan lap) {
+
+  void _tampilkanOpsiLaporan(RealisasiLaporan lap) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.white,
@@ -657,7 +692,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     _loadData();
   }
-    @override
+
+  @override
   Widget build(BuildContext context) {
     final unitFiltered = _filterUnit == 'SEMUA'
         ? _laporanList
@@ -681,7 +717,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final List<RealisasiLaporan> todayLhpList = [];
 
-    // Deduplikasi laporan hari ini berdasarkan id agar tidak terhitung ganda saat sinkronisasi/refresh
     final Map<String, RealisasiLaporan> uniqueTodayById = {};
     for (final lap in unitFiltered) {
       final isToday = lap.tanggal.year == now.year &&
@@ -721,7 +756,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // Prioritaskan hasil panen dari LHP Panen hari ini; gunakan data restan hanya jika belum ada LHP Panen
     if (panenLhpJjg > 0 || todayLhpList.isNotEmpty) {
       panenHiJjg = panenLhpJjg;
       panenHiKg = panenLhpKg;
@@ -773,9 +807,10 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'KENCANA OPS DAILY',
-                    style: TextStyle(
+                  Text(
+                    _activeAfdelingNama.toUpperCase(),
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
                       fontWeight: FontWeight.w900,
                       fontSize: 14.5,
                       letterSpacing: 0.6,
@@ -797,8 +832,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       Flexible(
                         child: Text(
                           _isHost
-                              ? 'HOST • PLASMA AREA 4'
-                              : '$_userName • PLASMA AREA 4',
+                              ? 'HOST • ${_activeAfdelingId.toUpperCase()}'
+                              : '$_userName • ${_activeAfdelingId.toUpperCase()}',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 10,
@@ -818,6 +853,15 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Ganti Afdeling',
+            icon: const Icon(Icons.swap_horiz_rounded, size: 22),
+            onPressed: () {
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute(builder: (_) => const AfdelingHubScreen()),
+              );
+            },
+          ),
+          IconButton(
             tooltip: 'Mode Host / Kunci Keamanan',
             icon: Container(
               padding: const EdgeInsets.all(6),
@@ -836,7 +880,11 @@ class _HomeScreenState extends State<HomeScreen> {
           PopupMenuButton<String>(
             tooltip: 'Menu Lainnya',
             onSelected: (val) async {
-              if (val == 'rapor_panen') {
+              if (val == 'ganti_afdeling') {
+                Navigator.of(context).pushReplacement(
+                  MaterialPageRoute(builder: (_) => const AfdelingHubScreen()),
+                );
+              } else if (val == 'rapor_panen') {
                 await _bukaRaporPanen();
               } else if (val == 'excel') {
                 if (_laporanList.isEmpty) {
@@ -856,7 +904,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 SyncLaporanDialog.showShareOptions(
                   context,
                   targetList: _laporanList,
-                  title: 'Share Semua Data Realisasi (Offline)',
+                  title: 'Share Semua Data Realisasi ($_activeAfdelingNama)',
                 );
               } else if (val == 'settings') {
                 if (!_isHost) {
@@ -877,6 +925,17 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'ganti_afdeling',
+                child: Row(
+                  children: [
+                    Icon(Icons.swap_horiz_rounded,
+                        color: Color(0xFF064E3B), size: 20),
+                    SizedBox(width: 8),
+                    Text('Ganti Afdeling'),
+                  ],
+                ),
+              ),
               PopupMenuItem(
                 value: 'rapor_panen',
                 child: Row(
@@ -935,7 +994,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-            body: RefreshIndicator(
+      body: RefreshIndicator(
         color: const Color(0xFF064E3B),
         onRefresh: () => _syncCloud(silent: false),
         child: CustomScrollView(
@@ -1242,7 +1301,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-                        if (todayAgg.pemanenRanking.isNotEmpty)
+            if (todayAgg.pemanenRanking.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -1465,7 +1524,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-    Widget _heroKpiItem(
+
+  Widget _heroKpiItem(
       String title, String primaryVal, String subVal, Color accent) {
     return Column(
       children: [
@@ -1767,7 +1827,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-    Widget _buildCardRingkasan(RealisasiLaporan lap) {
+
+  Widget _buildCardRingkasan(RealisasiLaporan lap) {
     if (lap.jenisTemplate == JenisTemplate.lhpPanen) {
       final totalJjg =
           lap.blokLhpList.fold<int>(0, (s, b) => s + b.totalJjg);
