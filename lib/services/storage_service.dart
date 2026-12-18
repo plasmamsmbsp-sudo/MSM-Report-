@@ -41,13 +41,19 @@ class StorageService {
     return _isBspString(combined);
   }
 
-  static bool _isBspLaporan(RealisasiLaporan lap) {
+    static bool _isBspLaporan(RealisasiLaporan lap) {
     return _isBspString(lap.koperasi) ||
         _isBspString(lap.kategoriId) ||
+        _isBspString(lap.namaAktivitas) ||
         _isBspString(lap.catatan) ||
         lap.items.any(
-          (row) => _isBspString(row.label) || _isBspString(row.keterangan),
+          (row) =>
+              _isBspString(row.subJudul) ||
+              _isBspString(row.periodeLabel) ||
+              _isBspString(row.ketHari),
         );
+    }
+  
   }
 
   static bool _isBspLaporanAbsensi(LaporanAbsensiHarian lap) {
