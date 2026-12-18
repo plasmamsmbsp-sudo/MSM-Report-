@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/ops_models.dart';
 import 'afdeling_lock_service.dart';
 import 'host_bsp_lock_service.dart';
@@ -7,12 +8,62 @@ import 'storage_service.dart';
 
 class CloudSyncService {
   static const String _masterRecordId = 'master_data_config';
+  static const String _keyDeviceUserName = 'cloud_device_user_name_v1';
+  static const String _keyHostMode = 'cloud_host_mode_v1';
   static String lastSyncError = '';
 
   static Future<String> getCloudUrl() async => '';
   static Future<String> getAnonKey() async => '';
-  static Future<String> getDeviceUserName() async => 'Device MSM';
-  static Future<bool> isMasterDataUnlocked() async => false;
+
+  static Future<String> getDeviceUserName() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyDeviceUserName) ?? 'Device MSM';
+  }
+
+  static Future<void> saveDeviceUserName(String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = name.trim();
+    await prefs.setString(
+      _keyDeviceUserName,
+      clean.isEmpty ? 'Device MSM' : clean,
+    );
+  }
+
+  static Future<bool> isHostMode() async {
+    await HostBspLockService.ensureInitialized();
+    final prefs = await SharedPreferences.getInstance();
+    final hidden = await HostBspLockService.isBspHidden();
+    if (hidden) return false;
+    return prefs.getBool(_keyHostMode) ?? false;
+  }
+
+  static Future<void> setHostPin(String pin) async {
+    await HostBspLockService.ensureInitialized();
+    final clean = pin.trim();
+    if (clean.isEmpty) return;
+    await HostBspLockService.setPin(clean);
+  }
+
+  static Future<void> disableHostMode() async {
+    await HostBspLockService.ensureInitialized();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyHostMode, false);
+    await AfdelingLockService.setUnlocked(AfdelingCode.bsp, false);
+    await HostBspLockService.lockBsp();
+  }
+
+  static Future<bool> verifyAndEnableHost(String pin) async {
+    await HostBspLockService.ensureInitialized();
+    final ok = await HostBspLockService.verifyPin(pin.trim());
+    if (!ok) return false;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyHostMode, true);
+    await HostBspLockService.unlockBsp(pin.trim());
+    await AfdelingLockService.setUnlocked(AfdelingCode.bsp, true);
+    return true;
+  }
+
+  static Future<bool> isMasterDataUnlocked() async => await isHostMode();
 
   static Map<String, String> _headers(String key) => {
         'Content-Type': 'application/json',
@@ -68,8 +119,7 @@ class CloudSyncService {
     );
     return copy;
   }
-
-  static Future<bool> pushMasterDataToCloud() async {
+    static Future<bool> pushMasterDataToCloud() async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();
