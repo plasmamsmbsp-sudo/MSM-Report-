@@ -270,18 +270,24 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<JenisTemplate>(
-                Value: selectedTemplate,
+              InputDecorator(
                 decoration: const InputDecoration(
                   labelText: 'Format Form',
                   border: OutlineInputBorder(),
                 ),
-                items: JenisTemplate.values
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t.name)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setSt(() => selectedTemplate = v);
-                },
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<JenisTemplate>(
+                    value: selectedTemplate,
+                    isExpanded: true,
+                    items: JenisTemplate.values
+                        .map((t) =>
+                            DropdownMenuItem(value: t, child: Text(t.name)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setSt(() => selectedTemplate = v);
+                    },
+                  ),
+                ),
               ),
             ],
           ),
@@ -318,8 +324,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     namaCtrl.dispose();
     satuanCtrl.dispose();
   }
-
-  @override
+   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
