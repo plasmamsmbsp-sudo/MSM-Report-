@@ -1,3 +1,118 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../models/ops_models.dart';
+import 'afdeling_lock_service.dart';
+import 'host_bsp_lock_service.dart';
+import 'storage_service.dart';
+
+class CloudSyncService {
+  static const String _masterRecordId = 'master_data_config';
+  static String lastSyncError = '';
+
+  static Future<String> getCloudUrl() async => '';
+  static Future<String> getAnonKey() async => '';
+  static Future<String> getDeviceUserName() async => 'Device MSM';
+  static Future<bool> isMasterDataUnlocked() async => false;
+
+  static Map<String, String> _headers(String key) => {
+        'Content-Type': 'application/json',
+        'apikey': key,
+        'Authorization': 'Bearer $key',
+      };
+
+  static Future<void> _applyMasterMap(Map<String, dynamic> raw) async {
+    await StorageService.importMasterFromJson(json.encode(raw));
+  }
+
+  static Future<bool> _isBspSyncAllowed() async {
+    await HostBspLockService.ensureInitialized();
+    await AfdelingLockService.ensureDefaults();
+    final hideBsp = await HostBspLockService.isBspHidden();
+    final bspUnlocked = await AfdelingLockService.isUnlocked(AfdelingCode.bsp);
+    return !hideBsp && bspUnlocked;
+  }
+
+  static bool _isBspLaporanMap(Map<String, dynamic> map) {
+    final text = [
+      map['koperasi']?.toString(),
+      map['kategoriId']?.toString(),
+      map['kategori_id']?.toString(),
+      map['catatan']?.toString(),
+      map['afdeling']?.toString(),
+      map['items']?.toString(),
+    ].whereType<String>().join(' ');
+    return HostBspLockService.containsBspLabel(text);
+  }
+
+  static Map<String, dynamic> _sanitizeMasterMapForMsm(
+    Map<String, dynamic> raw,
+  ) {
+    final copy = Map<String, dynamic>.from(raw);
+    List<dynamic> filterList(dynamic v, String Function(dynamic) pick) {
+      if (v is! List) return const [];
+      return v
+          .where((e) => !HostBspLockService.containsBspLabel(pick(e)))
+          .toList();
+    }
+
+    copy['koperasi'] = filterList(copy['koperasi'], (e) => e?.toString() ?? '');
+    copy['mandor'] = filterList(copy['mandor'], (e) => e?.toString() ?? '');
+    copy['pemanen'] = filterList(copy['pemanen'], (e) => e?.toString() ?? '');
+    copy['blokMaster'] = filterList(
+      copy['blokMaster'],
+      (e) => e is Map ? (e['kodeBlok']?.toString() ?? e.toString()) : e.toString(),
+    );
+    copy['kategori'] = filterList(
+      copy['kategori'],
+      (e) => e is Map ? (e['nama']?.toString() ?? e.toString()) : e.toString(),
+    );
+    return copy;
+  }
+
+  static Future<bool> pushMasterDataToCloud() async {
+    try {
+      final url = await getCloudUrl();
+      final key = await getAnonKey();
+      if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
+        lastSyncError = 'URL/Key Supabase kosong';
+        return false;
+      }
+
+      final rawJson = await StorageService.exportMasterToJson();
+      final decoded = json.decode(rawJson) as Map<String, dynamic>;
+      final bspAllowed = await _isBspSyncAllowed();
+      final safePayload =
+          bspAllowed ? decoded : _sanitizeMasterMapForMsm(decoded);
+
+      final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi');
+      final res = await http
+          .post(
+            endpoint,
+            headers: _headers(key),
+            body: json.encode({
+              'id': _masterRecordId,
+              'payload': safePayload,
+              'updated_at': DateTime.now().toIso8601String(),
+              'is_locked': false,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        lastSyncError = '';
+        return true;
+      }
+      lastSyncError = 'HTTP ${res.statusCode}: ${res.body}';
+      return false;
+    } catch (e) {
+      lastSyncError = e.toString();
+      return false;
+    }
+  }
+
+  static Future<bool> pushLaporanToCloud(RealisasiLaporan lap) async {
+    try {
+      final url = await getCloudUrl();
       final key = await getAnonKey();
       if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
         lastSyncError = 'URL/Key Supabase kosong';
@@ -82,7 +197,8 @@
       }
 
       final endpoint = Uri.parse(
-          '$url/rest/v1/laporan_realisasi?select=id,payload,is_locked');
+        '$url/rest/v1/laporan_realisasi?select=id,payload,is_locked',
+      );
       final res = await http
           .get(endpoint, headers: _headers(key))
           .timeout(const Duration(seconds: 15));
@@ -98,7 +214,7 @@
 
       final localList = await StorageService.getLaporanList();
       final Map<String, RealisasiLaporan> mergedMap = {
-        for (final item in localList) item.id: item
+        for (final item in localList) item.id: item,
       };
 
       int updatedCount = 0;
@@ -153,45 +269,4 @@
       return -1;
     }
   }
-  static Future<bool> _isBspSyncAllowed() async {
-    await HostBspLockService.ensureInitialized();
-    await AfdelingLockService.ensureDefaults();
-    final hideBsp = await HostBspLockService.isBspHidden();
-    final bspUnlocked = await AfdelingLockService.isUnlocked(AfdelingCode.bsp);
-    return !hideBsp && bspUnlocked;
-  }
-
-  static bool _isBspLaporanMap(Map<String, dynamic> map) {
-    final text = [
-      map['koperasi']?.toString(),
-      map['kategoriId']?.toString(),
-      map['kategori_id']?.toString(),
-      map['catatan']?.toString(),
-      map['afdeling']?.toString(),
-      map['items']?.toString(),
-    ].whereType<String>().join(' ');
-    return HostBspLockService.containsBspLabel(text);
-  }
-
-  static Map<String, dynamic> _sanitizeMasterMapForMsm(
-    Map<String, dynamic> raw,
-  ) {
-    final copy = Map<String, dynamic>.from(raw);
-    List<dynamic> filterList(dynamic v, String Function(dynamic) pick) {
-      if (v is! List) return const [];
-      return v.where((e) => !HostBspLockService.containsBspLabel(pick(e))).toList();
-    }
-
-    copy['koperasi'] = filterList(copy['koperasi'], (e) => e?.toString() ?? '');
-    copy['mandor'] = filterList(copy['mandor'], (e) => e?.toString() ?? '');
-    copy['pemanen'] = filterList(copy['pemanen'], (e) => e?.toString() ?? '');
-    copy['blokMaster'] = filterList(
-      copy['blokMaster'],
-      (e) => e is Map ? (e['kodeBlok']?.toString() ?? e.toString()) : e.toString(),
-    );
-    copy['kategori'] = filterList(
-      copy['kategori'],
-      (e) => e is Map ? (e['nama']?.toString() ?? e.toString()) : e.toString(),
-    );
-    return copy;
-  }
+}
