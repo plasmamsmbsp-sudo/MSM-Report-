@@ -2,20 +2,30 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/ops_models.dart';
 import 'afdeling_lock_service.dart';
+import 'afdeling_registry_service.dart';
 import 'cloud_sync_service.dart';
 import 'host_bsp_lock_service.dart';
 
 class StorageService {
-  static const String _keyLaporan = 'kencana_ops_laporan_msm_v1';
-  static const String _keyKategori = 'kencana_ops_kategori_msm_v1';
-  static const String _keyKoperasi = 'kencana_ops_koperasi_msm_v1';
-  static const String _keyMandor = 'kencana_ops_mandor_msm_v1';
-  static const String _keyBlokMaster = 'kencana_ops_blok_master_msm_v1';
-  static const String _keyPemanen = 'kencana_ops_pemanen_msm_v1';
-  static const String _keyKaryawanAbsensi = 'kencana_karyawan_absensi_msm_v1';
-  static const String _keyLaporanAbsensi = 'kencana_laporan_absensi_msm_v1';
+  static const String _legacyKeyLaporan = 'kencana_ops_laporan_msm_v1';
+  static const String _legacyKeyKategori = 'kencana_ops_kategori_msm_v1';
+  static const String _legacyKeyKoperasi = 'kencana_ops_koperasi_msm_v1';
+  static const String _legacyKeyMandor = 'kencana_ops_mandor_msm_v1';
+  static const String _legacyKeyBlokMaster = 'kencana_ops_blok_master_msm_v1';
+  static const String _legacyKeyPemanen = 'kencana_ops_pemanen_msm_v1';
+  static const String _legacyKeyKaryawanAbsensi = 'kencana_karyawan_absensi_msm_v1';
+  static const String _legacyKeyLaporanAbsensi = 'kencana_laporan_absensi_msm_v1';
 
-  static Future<bool> _isBspAllowed() async {
+  static Future<String> _resolveAfdelingId(String? afdelingId) async {
+    if (afdelingId != null && afdelingId.trim().isNotEmpty) {
+      return AfdelingRegistryService.normalizeId(afdelingId);
+    }
+    return AfdelingRegistryService.getActiveAfdelingId();
+  }
+
+  static Future<bool> _isAfdelingAllowed(String afdelingId) async {
+    final norm = AfdelingRegistryService.normalizeId(afdelingId);
+    if (norm != 'bsp') return true;
     await HostBspLockService.ensureInitialized();
     await AfdelingLockService.ensureDefaults();
     final hideBsp = await HostBspLockService.isBspHidden();
@@ -33,10 +43,8 @@ class StorageService {
     final map = item.toMap();
     final combined = [
       map['nama']?.toString(),
-      map['unit']?.toString(),
-      map['afdeling']?.toString(),
+      map['koperasi']?.toString(),
       map['kemandoran']?.toString(),
-      map['jabatan']?.toString(),
     ].whereType<String>().join(' ');
     return _isBspString(combined);
   }
@@ -57,27 +65,82 @@ class StorageService {
   static bool _isBspLaporanAbsensi(LaporanAbsensiHarian lap) {
     final map = lap.toMap();
     final combined = [
-      map['koperasi']?.toString(),
-      map['mandor']?.toString(),
+      map['kemandoran']?.toString(),
       map['afdeling']?.toString(),
       map['catatan']?.toString(),
     ].whereType<String>().join(' ');
     return _isBspString(combined);
   }
 
-  static Future<List<KategoriPekerjaanConfig>> getKategoriList() async {
+  static Future<void> migrateLegacyIfNeeded() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyKategori);
+    final hasNewMsm = prefs.containsKey(AfdelingRegistryService.keyLaporan('msm'));
+    if (hasNewMsm) return;
+
+    Future<void> copyKey(String oldKey, String newKey) async {
+      final val = prefs.getString(oldKey);
+      if (val != null && !prefs.containsKey(newKey)) {
+        await prefs.setString(newKey, val);
+      }
+    }
+
+    await copyKey(_legacyKeyKategori, AfdelingRegistryService.keyKategori('msm'));
+    await copyKey(_legacyKeyKoperasi, AfdelingRegistryService.keyKoperasi('msm'));
+    await copyKey(_legacyKeyMandor, AfdelingRegistryService.keyMandor('msm'));
+    await copyKey(_legacyKeyBlokMaster, AfdelingRegistryService.keyBlokMaster('msm'));
+    await copyKey(_legacyKeyPemanen, AfdelingRegistryService.keyPemanen('msm'));
+    await copyKey(
+      _legacyKeyKaryawanAbsensi,
+      AfdelingRegistryService.keyKaryawanAbsensi('msm'),
+    );
+    await copyKey(
+      _legacyKeyLaporanAbsensi,
+      AfdelingRegistryService.keyLaporanAbsensi('msm'),
+    );
+
+    final rawLap = prefs.getString(_legacyKeyLaporan);
+    if (rawLap != null && rawLap.trim().isNotEmpty) {
+      try {
+        final decoded = (json.decode(rawLap) as List)
+            .map((e) => RealisasiLaporan.fromMap(Map<String, dynamic>.from(e)))
+            .toList();
+        final msmLap = decoded.where((e) => !_isBspLaporan(e)).toList();
+        final bspLap = decoded.where(_isBspLaporan).toList();
+        await prefs.setString(
+          AfdelingRegistryService.keyLaporan('msm'),
+          json.encode(msmLap.map((e) => e.toMap()).toList()),
+        );
+        if (bspLap.isNotEmpty) {
+          await prefs.setString(
+            AfdelingRegistryService.keyLaporan('bsp'),
+            json.encode(bspLap.map((e) => e.toMap()).toList()),
+          );
+        }
+      } catch (_) {
+        await prefs.setString(AfdelingRegistryService.keyLaporan('msm'), rawLap);
+      }
+    }
+  }
+
+  static Future<List<KategoriPekerjaanConfig>> getKategoriList({
+    String? afdelingId,
+  }) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = AfdelingRegistryService.keyKategori(id);
+    final raw = prefs.getString(key);
     if (raw == null) {
       final defaults = _defaultKategori();
-      await saveKategoriList(defaults);
+      await saveKategoriList(defaults, afdelingId: id);
       return defaults;
     }
     final List decoded = json.decode(raw);
-    final list =
-        decoded.map((e) => KategoriPekerjaanConfig.fromMap(e)).toList();
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspString(e.nama)).toList();
+    return decoded
+        .map((e) => KategoriPekerjaanConfig.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   static List<KategoriPekerjaanConfig> _defaultKategori() => [
@@ -120,86 +183,115 @@ class StorageService {
         ),
       ];
 
-  static Future<void> saveKategoriList(List<KategoriPekerjaanConfig> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList = bspAllowed
-        ? list
-        : list.where((e) => !_isBspString(e.nama)).toList();
-
+  static Future<void> saveKategoriList(
+    List<KategoriPekerjaanConfig> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Master kategori BSP terkunci.');
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      _keyKategori,
-      json.encode(safeList.map((e) => e.toMap()).toList()),
+      AfdelingRegistryService.keyKategori(id),
+      json.encode(list.map((e) => e.toMap()).toList()),
     );
   }
 
-  static Future<List<String>> getKoperasiList() async {
+  static Future<List<String>> getKoperasiList({String? afdelingId}) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyKoperasi);
+    final key = AfdelingRegistryService.keyKoperasi(id);
+    final raw = prefs.getString(key);
     if (raw == null) {
-      const defaults = ['KOP. MSM'];
-      await saveKoperasiList(defaults);
+      final profiles = await AfdelingRegistryService.getProfiles();
+      final profile = profiles.firstWhere(
+        (p) => p.id == id,
+        orElse: () => AfdelingRegistryService.builtinProfiles.first,
+      );
+      final defaults = [
+        profile.koperasiDefault.isNotEmpty
+            ? profile.koperasiDefault
+            : 'KOP. ${profile.kode}',
+      ];
+      await saveKoperasiList(defaults, afdelingId: id);
       return defaults;
     }
-    final list = List<String>.from(json.decode(raw));
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspString(e)).toList();
+    return List<String>.from(json.decode(raw));
   }
 
-  static Future<void> saveKoperasiList(List<String> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspString(e)).toList();
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyKoperasi, json.encode(safeList));
-  }
-
-  static Future<List<String>> getMandorList() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyMandor);
-    if (raw == null) {
-      const defaults = <String>[];
-      await saveMandorList(defaults);
-      return defaults;
+  static Future<void> saveKoperasiList(
+    List<String> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Master koperasi BSP terkunci.');
     }
-    final list = List<String>.from(json.decode(raw));
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspString(e)).toList();
-  }
-
-  static Future<void> saveMandorList(List<String> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspString(e)).toList();
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyMandor, json.encode(safeList));
-  }
-
-  static Future<List<BlokMasterConfig>> getBlokMasterList() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyBlokMaster);
-    if (raw == null) {
-      const defaults = <BlokMasterConfig>[];
-      await saveBlokMasterList(defaults);
-      return defaults;
-    }
-    final List decoded = json.decode(raw);
-    final list = decoded.map((e) => BlokMasterConfig.fromMap(e)).toList();
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspBlok(e)).toList();
-  }
-
-  static Future<void> saveBlokMasterList(List<BlokMasterConfig> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspBlok(e)).toList();
-
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      _keyBlokMaster,
-      json.encode(safeList.map((e) => e.toMap()).toList()),
+      AfdelingRegistryService.keyKoperasi(id),
+      json.encode(list),
+    );
+  }
+
+  static Future<List<String>> getMandorList({String? afdelingId}) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(AfdelingRegistryService.keyMandor(id));
+    if (raw == null) return <String>[];
+    return List<String>.from(json.decode(raw));
+  }
+
+  static Future<void> saveMandorList(
+    List<String> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Master mandor BSP terkunci.');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      AfdelingRegistryService.keyMandor(id),
+      json.encode(list),
+    );
+  }
+
+  static Future<List<BlokMasterConfig>> getBlokMasterList({
+    String? afdelingId,
+  }) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(AfdelingRegistryService.keyBlokMaster(id));
+    if (raw == null) return <BlokMasterConfig>[];
+    final List decoded = json.decode(raw);
+    return decoded
+        .map((e) => BlokMasterConfig.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  static Future<void> saveBlokMasterList(
+    List<BlokMasterConfig> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Master blok BSP terkunci.');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      AfdelingRegistryService.keyBlokMaster(id),
+      json.encode(list.map((e) => e.toMap()).toList()),
     );
   }
 
@@ -214,102 +306,121 @@ class StorageService {
     return 9.0;
   }
 
-  static Future<List<String>> getPemanenList() async {
+  static Future<List<String>> getPemanenList({String? afdelingId}) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyPemanen);
-    if (raw == null) {
-      const defaults = <String>[];
-      await savePemanenList(defaults);
-      return defaults;
+    final raw = prefs.getString(AfdelingRegistryService.keyPemanen(id));
+    if (raw == null) return <String>[];
+    return List<String>.from(json.decode(raw));
+  }
+
+  static Future<void> savePemanenList(
+    List<String> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Master pemanen BSP terkunci.');
     }
-    final list = List<String>.from(json.decode(raw));
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspString(e)).toList();
-  }
-
-  static Future<void> savePemanenList(List<String> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspString(e)).toList();
-
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyPemanen, json.encode(safeList));
+    await prefs.setString(
+      AfdelingRegistryService.keyPemanen(id),
+      json.encode(list),
+    );
   }
 
-  static Future<String> exportMasterToJson() async {
+  static Future<String> exportMasterToJson({String? afdelingId}) async {
+    final id = await _resolveAfdelingId(afdelingId);
     final payload = {
-      'kategori': (await getKategoriList()).map((e) => e.toMap()).toList(),
-      'koperasi': await getKoperasiList(),
-      'mandor': await getMandorList(),
-      'blokMaster': (await getBlokMasterList()).map((e) => e.toMap()).toList(),
-      'pemanen': await getPemanenList(),
-      'karyawanAbsensi':
-          (await getKaryawanAbsensiList()).map((e) => e.toMap()).toList(),
+      'afdelingId': id,
+      'kategori':
+          (await getKategoriList(afdelingId: id)).map((e) => e.toMap()).toList(),
+      'koperasi': await getKoperasiList(afdelingId: id),
+      'mandor': await getMandorList(afdelingId: id),
+      'blokMaster':
+          (await getBlokMasterList(afdelingId: id)).map((e) => e.toMap()).toList(),
+      'pemanen': await getPemanenList(afdelingId: id),
+      'karyawanAbsensi': (await getKaryawanAbsensiList(afdelingId: id))
+          .map((e) => e.toMap())
+          .toList(),
     };
     return json.encode(payload);
   }
 
-  static Future<bool> importMasterJson(String rawJson) =>
-      importMasterFromJson(rawJson);
+  static Future<bool> importMasterJson(
+    String rawJson, {
+    String? afdelingId,
+  }) =>
+      importMasterFromJson(rawJson, afdelingId: afdelingId);
 
-  static Future<bool> importMasterFromJson(String rawJson) async {
+  static Future<bool> importMasterFromJson(
+    String rawJson, {
+    String? afdelingId,
+  }) async {
     try {
-      final bspAllowed = await _isBspAllowed();
-      final map = json.decode(rawJson.trim()) as Map<String, dynamic>;
+      final id = await _resolveAfdelingId(afdelingId);
+      if (!await _isAfdelingAllowed(id)) return false;
 
+      final map = json.decode(rawJson.trim()) as Map<String, dynamic>;
       if (map['kategori'] != null) {
         final parsed = (map['kategori'] as List)
-            .map((x) => KategoriPekerjaanConfig.fromMap(x))
-            .where((e) => bspAllowed || !_isBspString(e.nama))
+            .map((x) =>
+                KategoriPekerjaanConfig.fromMap(Map<String, dynamic>.from(x)))
             .toList();
-        await saveKategoriList(parsed);
+        await saveKategoriList(parsed, afdelingId: id);
       }
       if (map['koperasi'] != null) {
-        final parsed = List<String>.from(map['koperasi'])
-            .where((e) => bspAllowed || !_isBspString(e))
-            .toList();
-        await saveKoperasiList(parsed);
+        await saveKoperasiList(
+          List<String>.from(map['koperasi']),
+          afdelingId: id,
+        );
       }
       if (map['mandor'] != null) {
-        final parsed = List<String>.from(map['mandor'])
-            .where((e) => bspAllowed || !_isBspString(e))
-            .toList();
-        await saveMandorList(parsed);
+        await saveMandorList(
+          List<String>.from(map['mandor']),
+          afdelingId: id,
+        );
       }
       if (map['blokMaster'] != null) {
         final parsed = (map['blokMaster'] as List)
-            .map((x) => BlokMasterConfig.fromMap(x))
-            .where((e) => bspAllowed || !_isBspBlok(e))
+            .map((x) => BlokMasterConfig.fromMap(Map<String, dynamic>.from(x)))
             .toList();
-        await saveBlokMasterList(parsed);
+        await saveBlokMasterList(parsed, afdelingId: id);
       }
       if (map['pemanen'] != null) {
-        final parsed = List<String>.from(map['pemanen'])
-            .where((e) => bspAllowed || !_isBspString(e))
-            .toList();
-        await savePemanenList(parsed);
+        await savePemanenList(
+          List<String>.from(map['pemanen']),
+          afdelingId: id,
+        );
       }
       if (map['karyawanAbsensi'] != null) {
         final parsed = (map['karyawanAbsensi'] as List)
-            .map((x) => KaryawanKemandoran.fromMap(x))
-            .where((e) => bspAllowed || !_isBspKaryawan(e))
+            .map((x) =>
+                KaryawanKemandoran.fromMap(Map<String, dynamic>.from(x)))
             .toList();
-        await saveKaryawanAbsensiList(parsed);
+        await saveKaryawanAbsensiList(parsed, afdelingId: id);
       }
       return true;
     } catch (_) {
       return false;
     }
   }
-    static Future<List<RealisasiLaporan>> getLaporanList() async {
+   static Future<List<RealisasiLaporan>> getLaporanList({
+    String? afdelingId,
+  }) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyLaporan);
-    if (raw == null) return [];
+    final raw = prefs.getString(AfdelingRegistryService.keyLaporan(id));
+    if (raw == null || raw.trim().isEmpty) return [];
     final List decoded = json.decode(raw);
-    final bspAllowed = await _isBspAllowed();
     final list = decoded
-        .map((e) => RealisasiLaporan.fromMap(e))
-        .where((e) => bspAllowed || !_isBspLaporan(e))
+        .map((e) => RealisasiLaporan.fromMap(Map<String, dynamic>.from(e)))
         .toList();
     list.sort((a, b) => b.tanggal.compareTo(a.tanggal));
     return list;
@@ -318,8 +429,9 @@ class StorageService {
   static Future<RealisasiLaporan?> getLatestLaporan({
     String? kategoriId,
     String? koperasi,
+    String? afdelingId,
   }) async {
-    final list = await getLaporanList();
+    final list = await getLaporanList(afdelingId: afdelingId);
     for (final e in list) {
       if (kategoriId != null && e.kategoriId != kategoriId) continue;
       if (koperasi != null && e.koperasi != koperasi) continue;
@@ -329,8 +441,10 @@ class StorageService {
   }
 
   static Future<RealisasiLaporan?> getLatestRestanByKoperasi(
-      String koperasi) async {
-    final list = await getLaporanList();
+    String koperasi, {
+    String? afdelingId,
+  }) async {
+    final list = await getLaporanList(afdelingId: afdelingId);
     for (final e in list) {
       if (e.koperasi == koperasi &&
           (e.jenisTemplate == JenisTemplate.restanPanen ||
@@ -342,8 +456,10 @@ class StorageService {
   }
 
   static Future<RealisasiLaporan?> getLatestLhpByKoperasi(
-      String koperasi) async {
-    final list = await getLaporanList();
+    String koperasi, {
+    String? afdelingId,
+  }) async {
+    final list = await getLaporanList(afdelingId: afdelingId);
     for (final e in list) {
       if (e.koperasi == koperasi &&
           (e.jenisTemplate == JenisTemplate.lhpPanen ||
@@ -354,199 +470,176 @@ class StorageService {
     return null;
   }
 
-  static Future<void> saveLaporan(RealisasiLaporan laporan) async {
-    final bspAllowed = await _isBspAllowed();
-    if (!bspAllowed && _isBspLaporan(laporan)) {
-      throw StateError(
-        'Data laporan BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
+  static Future<void> saveLaporan(
+    RealisasiLaporan laporan, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Data laporan BSP terkunci.');
     }
 
     final user = await CloudSyncService.getDeviceUserName();
     laporan.updatedBy = user;
     laporan.updatedAtIso = DateTime.now().toIso8601String();
 
-    final list = await getLaporanList();
+    final list = await getLaporanList(afdelingId: id);
     final idx = list.indexWhere((e) => e.id == laporan.id);
     if (idx >= 0) {
       list[idx] = laporan;
     } else {
       list.insert(0, laporan);
     }
-    await replaceAllLaporan(list);
-    await CloudSyncService.pushLaporanToCloud(laporan);
+    await replaceAllLaporan(list, afdelingId: id);
+    await CloudSyncService.pushLaporanToCloud(laporan, afdelingId: id);
   }
 
-  static Future<void> replaceAllLaporan(List<RealisasiLaporan> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspLaporan(e)).toList();
+  static Future<void> replaceAllLaporan(
+    List<RealisasiLaporan> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      _keyLaporan,
-      json.encode(safeList.map((e) => e.toMap()).toList()),
+      AfdelingRegistryService.keyLaporan(id),
+      json.encode(list.map((e) => e.toMap()).toList()),
     );
   }
 
-  static Future<void> deleteLaporan(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyLaporan);
-    final List<RealisasiLaporan> current = raw == null
-        ? []
-        : (json.decode(raw) as List)
-            .map((e) => RealisasiLaporan.fromMap(e))
-            .toList();
-
-    final target = current.where((e) => e.id == id).toList();
-    if (target.isNotEmpty &&
-        !(await _isBspAllowed()) &&
-        target.any(_isBspLaporan)) {
-      throw StateError(
-        'Data laporan BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
+  static Future<void> deleteLaporan(
+    String laporanId, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) {
+      throw StateError('Data laporan BSP terkunci.');
     }
 
-    current.removeWhere((e) => e.id == id);
-    await prefs.setString(
-      _keyLaporan,
-      json.encode(current.map((e) => e.toMap()).toList()),
-    );
-    await CloudSyncService.deleteLaporanFromCloud(id);
+    final list = await getLaporanList(afdelingId: id);
+    list.removeWhere((e) => e.id == laporanId);
+    await replaceAllLaporan(list, afdelingId: id);
+    await CloudSyncService.deleteLaporanFromCloud(laporanId, afdelingId: id);
   }
 
-  static Future<List<KaryawanKemandoran>> getKaryawanAbsensiList() async {
+  static Future<List<KaryawanKemandoran>> getKaryawanAbsensiList({
+    String? afdelingId,
+  }) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyKaryawanAbsensi);
-    if (raw == null || raw.trim().isEmpty) {
-      return [];
-    }
+    final raw =
+        prefs.getString(AfdelingRegistryService.keyKaryawanAbsensi(id));
+    if (raw == null || raw.trim().isEmpty) return [];
     final List decoded = json.decode(raw);
-    final list = decoded.map((e) => KaryawanKemandoran.fromMap(e)).toList();
-    if (await _isBspAllowed()) return list;
-    return list.where((e) => !_isBspKaryawan(e)).toList();
+    return decoded
+        .map((e) => KaryawanKemandoran.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   static Future<void> saveKaryawanAbsensiList(
-      List<KaryawanKemandoran> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList =
-        bspAllowed ? list : list.where((e) => !_isBspKaryawan(e)).toList();
-
+    List<KaryawanKemandoran> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      _keyKaryawanAbsensi,
-      json.encode(safeList.map((e) => e.toMap()).toList()),
+      AfdelingRegistryService.keyKaryawanAbsensi(id),
+      json.encode(list.map((e) => e.toMap()).toList()),
     );
   }
 
-  static Future<void> upsertKaryawanAbsensi(KaryawanKemandoran item) async {
-    final bspAllowed = await _isBspAllowed();
-    if (!bspAllowed && _isBspKaryawan(item)) {
-      throw StateError(
-        'Data karyawan BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
-    }
-
-    final list = await getKaryawanAbsensiList();
+  static Future<void> upsertKaryawanAbsensi(
+    KaryawanKemandoran item, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
+    final list = await getKaryawanAbsensiList(afdelingId: id);
     final idx = list.indexWhere((e) => e.id == item.id);
     if (idx >= 0) {
       list[idx] = item;
     } else {
       list.add(item);
     }
-    await saveKaryawanAbsensiList(list);
+    await saveKaryawanAbsensiList(list, afdelingId: id);
   }
 
-  static Future<void> deleteKaryawanAbsensi(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyKaryawanAbsensi);
-    if (raw == null || raw.trim().isEmpty) return;
-
-    final list = (json.decode(raw) as List)
-        .map((e) => KaryawanKemandoran.fromMap(e))
-        .toList();
-    final target = list.where((e) => e.id == id).toList();
-    if (target.isNotEmpty &&
-        !(await _isBspAllowed()) &&
-        target.any(_isBspKaryawan)) {
-      throw StateError(
-        'Data karyawan BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
-    }
-
-    list.removeWhere((e) => e.id == id);
-    await saveKaryawanAbsensiList(list);
+  static Future<void> deleteKaryawanAbsensi(
+    String itemId, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
+    final list = await getKaryawanAbsensiList(afdelingId: id);
+    list.removeWhere((e) => e.id == itemId);
+    await saveKaryawanAbsensiList(list, afdelingId: id);
   }
 
-  static Future<List<LaporanAbsensiHarian>> getLaporanAbsensiList() async {
+  static Future<List<LaporanAbsensiHarian>> getLaporanAbsensiList({
+    String? afdelingId,
+  }) async {
+    await migrateLegacyIfNeeded();
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return [];
+
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyLaporanAbsensi);
+    final raw = prefs.getString(AfdelingRegistryService.keyLaporanAbsensi(id));
     if (raw == null || raw.trim().isEmpty) return [];
     final List decoded = json.decode(raw);
-    final bspAllowed = await _isBspAllowed();
     final list = decoded
-        .map((e) => LaporanAbsensiHarian.fromMap(e))
-        .where((e) => bspAllowed || !_isBspLaporanAbsensi(e))
+        .map((e) => LaporanAbsensiHarian.fromMap(Map<String, dynamic>.from(e)))
         .toList();
     list.sort((a, b) => b.tanggal.compareTo(a.tanggal));
     return list;
   }
 
-  static Future<void> saveLaporanAbsensi(LaporanAbsensiHarian lap) async {
-    final bspAllowed = await _isBspAllowed();
-    if (!bspAllowed && _isBspLaporanAbsensi(lap)) {
-      throw StateError(
-        'Laporan absensi BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
-    }
+  static Future<void> saveLaporanAbsensi(
+    LaporanAbsensiHarian lap, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
 
     final user = await CloudSyncService.getDeviceUserName();
     lap.updatedBy = user;
     lap.updatedAtIso = DateTime.now().toIso8601String();
 
-    final list = await getLaporanAbsensiList();
+    final list = await getLaporanAbsensiList(afdelingId: id);
     final idx = list.indexWhere((e) => e.id == lap.id);
     if (idx >= 0) {
       list[idx] = lap;
     } else {
       list.insert(0, lap);
     }
-    await replaceAllLaporanAbsensi(list);
+    await replaceAllLaporanAbsensi(list, afdelingId: id);
   }
 
   static Future<void> replaceAllLaporanAbsensi(
-      List<LaporanAbsensiHarian> list) async {
-    final bspAllowed = await _isBspAllowed();
-    final safeList = bspAllowed
-        ? list
-        : list.where((e) => !_isBspLaporanAbsensi(e)).toList();
-
+    List<LaporanAbsensiHarian> list, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      _keyLaporanAbsensi,
-      json.encode(safeList.map((e) => e.toMap()).toList()),
+      AfdelingRegistryService.keyLaporanAbsensi(id),
+      json.encode(list.map((e) => e.toMap()).toList()),
     );
   }
 
-  static Future<void> deleteLaporanAbsensi(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyLaporanAbsensi);
-    if (raw == null || raw.trim().isEmpty) return;
-
-    final list = (json.decode(raw) as List)
-        .map((e) => LaporanAbsensiHarian.fromMap(e))
-        .toList();
-    final target = list.where((e) => e.id == id).toList();
-    if (target.isNotEmpty &&
-        !(await _isBspAllowed()) &&
-        target.any(_isBspLaporanAbsensi)) {
-      throw StateError(
-        'Laporan absensi BSP terkunci. Buka akses BSP lewat Host Utama terlebih dahulu.',
-      );
-    }
-
-    list.removeWhere((e) => e.id == id);
-    await replaceAllLaporanAbsensi(list);
+  static Future<void> deleteLaporanAbsensi(
+    String lapId, {
+    String? afdelingId,
+  }) async {
+    final id = await _resolveAfdelingId(afdelingId);
+    if (!await _isAfdelingAllowed(id)) return;
+    final list = await getLaporanAbsensiList(afdelingId: id);
+    list.removeWhere((e) => e.id == lapId);
+    await replaceAllLaporanAbsensi(list, afdelingId: id);
   }
 }
