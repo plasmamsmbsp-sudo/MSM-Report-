@@ -3,11 +3,11 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/ops_models.dart';
 import 'afdeling_lock_service.dart';
+import 'afdeling_registry_service.dart';
 import 'host_bsp_lock_service.dart';
 import 'storage_service.dart';
 
 class CloudSyncService {
-  static const String _masterRecordId = 'master_data_config';
   static const String _keyDeviceUserName = 'cloud_device_user_name_v1';
   static const String _keyHostMode = 'cloud_host_mode_v1';
   static const String _keyHostPinHash = 'msm_host_pin_hash_v1';
@@ -79,22 +79,37 @@ class CloudSyncService {
 
   static Future<bool> isMasterDataUnlocked() async => await isHostMode();
 
+  static Future<String> _resolveAfdelingId(String? afdelingId) async {
+    if (afdelingId != null && afdelingId.trim().isNotEmpty) {
+      return AfdelingRegistryService.normalizeId(afdelingId);
+    }
+    return AfdelingRegistryService.getActiveAfdelingId();
+  }
+
+  static Future<bool> _isAfdelingSyncAllowed(String afdelingId) async {
+    final norm = AfdelingRegistryService.normalizeId(afdelingId);
+    if (norm != 'bsp') return true;
+    await HostBspLockService.ensureInitialized();
+    await AfdelingLockService.ensureDefaults();
+    final hideBsp = await HostBspLockService.isBspHidden();
+    final bspUnlocked = await AfdelingLockService.isUnlocked(AfdelingCode.bsp);
+    return !hideBsp && bspUnlocked;
+  }
+
   static Map<String, String> _headers(String key) => {
         'Content-Type': 'application/json',
         'apikey': key,
         'Authorization': 'Bearer $key',
       };
 
-  static Future<void> _applyMasterMap(Map<String, dynamic> raw) async {
-    await StorageService.importMasterFromJson(json.encode(raw));
-  }
-
-  static Future<bool> _isBspSyncAllowed() async {
-    await HostBspLockService.ensureInitialized();
-    await AfdelingLockService.ensureDefaults();
-    final hideBsp = await HostBspLockService.isBspHidden();
-    final bspUnlocked = await AfdelingLockService.isUnlocked(AfdelingCode.bsp);
-    return !hideBsp && bspUnlocked;
+  static Future<void> _applyMasterMap(
+    Map<String, dynamic> raw, {
+    required String afdelingId,
+  }) async {
+    await StorageService.importMasterFromJson(
+      json.encode(raw),
+      afdelingId: afdelingId,
+    );
   }
 
   static bool _isBspLaporanMap(Map<String, dynamic> map) {
@@ -133,7 +148,7 @@ class CloudSyncService {
     );
     return copy;
   }
-    static Future<bool> pushMasterDataToCloud() async {
+    static Future<bool> pushMasterDataToCloud({String? afdelingId}) async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();
@@ -142,11 +157,18 @@ class CloudSyncService {
         return false;
       }
 
-      final rawJson = await StorageService.exportMasterToJson();
+      final id = await _resolveAfdelingId(afdelingId);
+      final allowed = await _isAfdelingSyncAllowed(id);
+      if (!allowed) {
+        lastSyncError = 'Push master BSP dikunci Host Utama';
+        return false;
+      }
+
+      final rawJson = await StorageService.exportMasterToJson(afdelingId: id);
       final decoded = json.decode(rawJson) as Map<String, dynamic>;
-      final bspAllowed = await _isBspSyncAllowed();
       final safePayload =
-          bspAllowed ? decoded : _sanitizeMasterMapForMsm(decoded);
+          id == 'msm' ? _sanitizeMasterMapForMsm(decoded) : decoded;
+      safePayload['afdelingId'] = id;
 
       final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi');
       final res = await http
@@ -154,7 +176,7 @@ class CloudSyncService {
             endpoint,
             headers: _headers(key),
             body: json.encode({
-              'id': _masterRecordId,
+              'id': AfdelingRegistryService.cloudMasterRecordId(id),
               'payload': safePayload,
               'updated_at': DateTime.now().toIso8601String(),
               'is_locked': false,
@@ -174,7 +196,10 @@ class CloudSyncService {
     }
   }
 
-  static Future<bool> pushLaporanToCloud(RealisasiLaporan lap) async {
+  static Future<bool> pushLaporanToCloud(
+    RealisasiLaporan lap, {
+    String? afdelingId,
+  }) async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();
@@ -183,10 +208,11 @@ class CloudSyncService {
         return false;
       }
 
-      final bspAllowed = await _isBspSyncAllowed();
-      final lapMap = lap.toMap();
-      if (!bspAllowed && _isBspLaporanMap(lapMap)) {
-        lastSyncError = 'Push laporan BSP dikunci Host Utama';
+      final id = await _resolveAfdelingId(afdelingId);
+      final allowed = await _isAfdelingSyncAllowed(id);
+      final lapMap = lap.toMap()..['afdelingId'] = id;
+      if (!allowed || (id == 'msm' && _isBspLaporanMap(lapMap))) {
+        lastSyncError = 'Push laporan dikunci / tidak sesuai Afdeling';
         return false;
       }
 
@@ -216,7 +242,10 @@ class CloudSyncService {
     }
   }
 
-  static Future<bool> deleteLaporanFromCloud(String id) async {
+  static Future<bool> deleteLaporanFromCloud(
+    String id, {
+    String? afdelingId,
+  }) async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();
@@ -224,20 +253,10 @@ class CloudSyncService {
         return false;
       }
 
-      final bspAllowed = await _isBspSyncAllowed();
-      if (!bspAllowed) {
-        final localAll = await StorageService.getLaporanList();
-        final isBspTarget = localAll.any(
-          (e) =>
-              e.id == id &&
-              HostBspLockService.containsBspLabel(
-                '${e.koperasi} ${e.kategoriId} ${e.catatan}',
-              ),
-        );
-        if (isBspTarget) {
-          lastSyncError = 'Hapus laporan BSP di cloud dikunci Host Utama';
-          return false;
-        }
+      final afdId = await _resolveAfdelingId(afdelingId);
+      if (!await _isAfdelingSyncAllowed(afdId)) {
+        lastSyncError = 'Hapus laporan di cloud dikunci Host Utama';
+        return false;
       }
 
       final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi?id=eq.$id');
@@ -251,7 +270,7 @@ class CloudSyncService {
     }
   }
 
-  static Future<int> pullAndMergeFromCloud() async {
+  static Future<int> pullAndMergeFromCloud({String? afdelingId}) async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();
@@ -259,6 +278,9 @@ class CloudSyncService {
         lastSyncError = 'URL/Key Supabase kosong';
         return -1;
       }
+
+      final id = await _resolveAfdelingId(afdelingId);
+      final allowed = await _isAfdelingSyncAllowed(id);
 
       final endpoint = Uri.parse(
         '$url/rest/v1/laporan_realisasi?select=id,payload,is_locked',
@@ -274,12 +296,13 @@ class CloudSyncService {
 
       lastSyncError = '';
       final rows = json.decode(res.body) as List;
-      final bspAllowed = await _isBspSyncAllowed();
-
-      final localList = await StorageService.getLaporanList();
+      final localList = await StorageService.getLaporanList(afdelingId: id);
       final Map<String, RealisasiLaporan> mergedMap = {
         for (final item in localList) item.id: item,
       };
+
+      final masterKey = AfdelingRegistryService.cloudMasterRecordId(id);
+      final legacyMasterKey = id == 'msm' ? 'master_data_config' : '';
 
       int updatedCount = 0;
       for (final row in rows) {
@@ -288,21 +311,29 @@ class CloudSyncService {
         if (rawPayload == null || rawPayload is! Map) continue;
         final payloadMap = Map<String, dynamic>.from(rawPayload);
 
-        if (rowId == _masterRecordId) {
+        if (rowId == masterKey ||
+            (legacyMasterKey.isNotEmpty && rowId == legacyMasterKey)) {
+          if (!allowed) continue;
           final unlocked = await isMasterDataUnlocked();
           if (!unlocked) {
-            final safeMaster = bspAllowed
-                ? payloadMap
-                : _sanitizeMasterMapForMsm(payloadMap);
-            await _applyMasterMap(safeMaster);
+            final safeMaster =
+                id == 'msm' ? _sanitizeMasterMapForMsm(payloadMap) : payloadMap;
+            await _applyMasterMap(safeMaster, afdelingId: id);
             updatedCount++;
           }
           continue;
         }
 
-        if (!bspAllowed && _isBspLaporanMap(payloadMap)) {
-          continue;
-        }
+        final payloadAfd = AfdelingRegistryService.normalizeId(
+          payloadMap['afdelingId']?.toString() ?? '',
+        );
+        final matchesAfdeling = payloadAfd.isNotEmpty
+            ? payloadAfd == id
+            : (id == 'msm' && !_isBspLaporanMap(payloadMap)) ||
+                (id == 'bsp' && allowed && _isBspLaporanMap(payloadMap));
+
+        if (!matchesAfdeling) continue;
+        if (id == 'bsp' && !allowed) continue;
 
         final cloudItem = RealisasiLaporan.fromMap(payloadMap);
         cloudItem.isLockedByHost =
@@ -326,7 +357,7 @@ class CloudSyncService {
 
       final sorted = mergedMap.values.toList()
         ..sort((a, b) => b.tanggal.compareTo(a.tanggal));
-      await StorageService.replaceAllLaporan(sorted);
+      await StorageService.replaceAllLaporan(sorted, afdelingId: id);
       return updatedCount;
     } catch (e) {
       lastSyncError = e.toString();
