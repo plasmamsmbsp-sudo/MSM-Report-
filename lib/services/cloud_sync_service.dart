@@ -1,189 +1,13 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
-import '../models/ops_models.dart';
-import 'storage_service.dart';
-
-class CloudSyncService {
-  static const String _defaultSupabaseUrl =
-      'https://gpqjnftmvbhmbjjbwroa.supabase.co';
-  static const String _defaultSupabaseAnonKey =
-      'sb_publishable_JYCCxTQIYubHth9zKMKB3w_JpxIvwwD';
-
-  static const String _masterRecordId = 'MASTER_CONFIG_GLOBAL';
-  static const String _keyCloudUrl = 'kencana_supabase_url_v1';
-  static const String _keyCloudAnon = 'kencana_supabase_anon_v1';
-  static const String _keyIsHostMode = 'kencana_is_host_mode_v1';
-  static const String _keyHostPin = 'kencana_host_pin_v1';
-  static const String _keyDeviceRoleName = 'kencana_device_role_name_msm_v1';
-  static const String _keyMasterUnlocked = 'kencana_master_unlocked_msm_v1';
-
-  static String lastSyncError = '';
-
-  static Future<String> getCloudUrl() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_keyCloudUrl) ?? '';
-    return saved.isNotEmpty ? saved : _defaultSupabaseUrl;
-  }
-
-  static Future<String> getAnonKey() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_keyCloudAnon) ?? '';
-    return saved.isNotEmpty ? saved : _defaultSupabaseAnonKey;
-  }
-
-  static Future<void> saveCloudConfig(String url, String anonKey) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyCloudUrl, url.trim());
-    await prefs.setString(_keyCloudAnon, anonKey.trim());
-  }
-
-  static Future<bool> isHostMode() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyIsHostMode) ?? false;
-  }
-
-  static Future<String> getHostPin() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keyHostPin) ?? '1234';
-  }
-
-  static Future<void> setHostPin(String newPin) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyHostPin, newPin.trim());
-  }
-
-  static Future<bool> verifyAndEnableHost(String inputPin) async {
-    final savedPin = await getHostPin();
-    if (inputPin.trim() == savedPin) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_keyIsHostMode, true);
-      return true;
-    }
-    return false;
-  }
-
-  static Future<void> disableHostMode() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyIsHostMode, false);
-  }
-
-  static Future<String> getDeviceUserName() async {
-    final prefs = await SharedPreferences.getInstance();
-    final isHost = prefs.getBool(_keyIsHostMode) ?? false;
-    if (isHost) return 'HOST (Asisten)';
-    return prefs.getString(_keyDeviceRoleName) ?? 'Tim Afdeling MSM';
-  }
-
-  static Future<bool> isMasterDataUnlocked() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyMasterUnlocked) ?? true;
-  }
-
-  static Future<void> setMasterDataUnlocked(bool unlocked) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyMasterUnlocked, unlocked);
-  }
-
-  static Future<void> saveDeviceUserName(String name) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyDeviceRoleName, name.trim());
-  }
-
-  static Map<String, String> _headers(String anonKey) {
-    final h = <String, String>{
-      'apikey': anonKey,
-      'Content-Type': 'application/json',
-      'Prefer': 'resolution=merge-duplicates',
-    };
-    if (anonKey.startsWith('eyJ')) {
-      h['Authorization'] = 'Bearer $anonKey';
-    }
-    return h;
-  }
-
-  static Future<bool> pushMasterDataToCloud() async {
-    try {
-      final host = await isHostMode();
-      if (!host) {
-        lastSyncError = 'Hanya Host (Sukri) yang dapat meng-upload Master Data ke Cloud.';
-        return false;
-      }
-      final url = await getCloudUrl();
       final key = await getAnonKey();
       if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
         lastSyncError = 'URL/Key Supabase kosong';
         return false;
       }
 
-      final kats = await StorageService.getKategoriList();
-      final kops = await StorageService.getKoperasiList();
-      final mands = await StorageService.getMandorList();
-      final bloks = await StorageService.getBlokMasterList();
-      final pems = await StorageService.getPemanenList();
-
-      final masterMap = <String, dynamic>{
-        'kategori': kats.map((e) => e.toMap()).toList(),
-        'koperasi': kops,
-        'mandor': mands,
-        'blokMaster': bloks.map((e) => e.toMap()).toList(),
-        'pemanen': pems,
-      };
-
-      final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi');
-      final res = await http
-          .post(
-            endpoint,
-            headers: _headers(key),
-            body: json.encode({
-              'id': _masterRecordId,
-              'payload': masterMap,
-              'updated_at': DateTime.now().toIso8601String(),
-              'is_locked': true,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
-
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        lastSyncError = '';
-        return true;
-      }
-      lastSyncError = 'HTTP ${res.statusCode}: ${res.body}';
-      return false;
-    } catch (e) {
-      lastSyncError = e.toString();
-      return false;
-    }
-  }
-
-  static Future<void> _applyMasterMap(Map<String, dynamic> map) async {
-    if (map['kategori'] != null) {
-      await StorageService.saveKategoriList(List<KategoriPekerjaanConfig>.from(
-          (map['kategori'] as List)
-              .map((x) => KategoriPekerjaanConfig.fromMap(Map<String, dynamic>.from(x)))));
-    }
-    if (map['koperasi'] != null) {
-      await StorageService.saveKoperasiList(List<String>.from(map['koperasi']));
-    }
-    if (map['mandor'] != null) {
-      await StorageService.saveMandorList(List<String>.from(map['mandor']));
-    }
-    if (map['blokMaster'] != null) {
-      await StorageService.saveBlokMasterList(List<BlokMasterConfig>.from(
-          (map['blokMaster'] as List)
-              .map((x) => BlokMasterConfig.fromMap(Map<String, dynamic>.from(x)))));
-    }
-    if (map['pemanen'] != null) {
-      await StorageService.savePemanenList(List<String>.from(map['pemanen']));
-    }
-  }
-
-  static Future<bool> pushLaporanToCloud(RealisasiLaporan lap) async {
-    try {
-      final url = await getCloudUrl();
-      final key = await getAnonKey();
-      if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
-        lastSyncError = 'URL/Key Supabase kosong';
+      final bspAllowed = await _isBspSyncAllowed();
+      final lapMap = lap.toMap();
+      if (!bspAllowed && _isBspLaporanMap(lapMap)) {
+        lastSyncError = 'Push laporan BSP dikunci Host Utama';
         return false;
       }
 
@@ -194,7 +18,7 @@ class CloudSyncService {
             headers: _headers(key),
             body: json.encode({
               'id': lap.id,
-              'payload': lap.toMap(),
+              'payload': lapMap,
               'updated_at': lap.updatedAtIso,
               'is_locked': lap.isLockedByHost,
             }),
@@ -219,6 +43,22 @@ class CloudSyncService {
       final key = await getAnonKey();
       if (url.isEmpty || key.isEmpty || key == 'TEMPEL_ANON_KEY_DISINI') {
         return false;
+      }
+
+      final bspAllowed = await _isBspSyncAllowed();
+      if (!bspAllowed) {
+        final localAll = await StorageService.getLaporanList();
+        final isBspTarget = localAll.any(
+          (e) =>
+              e.id == id &&
+              HostBspLockService.containsBspLabel(
+                '${e.koperasi} ${e.kategoriId} ${e.catatan}',
+              ),
+        );
+        if (isBspTarget) {
+          lastSyncError = 'Hapus laporan BSP di cloud dikunci Host Utama';
+          return false;
+        }
       }
 
       final endpoint = Uri.parse('$url/rest/v1/laporan_realisasi?id=eq.$id');
@@ -254,6 +94,7 @@ class CloudSyncService {
 
       lastSyncError = '';
       final rows = json.decode(res.body) as List;
+      final bspAllowed = await _isBspSyncAllowed();
 
       final localList = await StorageService.getLaporanList();
       final Map<String, RealisasiLaporan> mergedMap = {
@@ -264,19 +105,26 @@ class CloudSyncService {
       for (final row in rows) {
         final rowId = row['id']?.toString() ?? '';
         final rawPayload = row['payload'];
-        if (rawPayload == null) continue;
+        if (rawPayload == null || rawPayload is! Map) continue;
+        final payloadMap = Map<String, dynamic>.from(rawPayload);
 
         if (rowId == _masterRecordId) {
           final unlocked = await isMasterDataUnlocked();
           if (!unlocked) {
-            await _applyMasterMap(Map<String, dynamic>.from(rawPayload as Map));
+            final safeMaster = bspAllowed
+                ? payloadMap
+                : _sanitizeMasterMapForMsm(payloadMap);
+            await _applyMasterMap(safeMaster);
             updatedCount++;
           }
           continue;
         }
 
-        final cloudItem = RealisasiLaporan.fromMap(
-            Map<String, dynamic>.from(rawPayload as Map));
+        if (!bspAllowed && _isBspLaporanMap(payloadMap)) {
+          continue;
+        }
+
+        final cloudItem = RealisasiLaporan.fromMap(payloadMap);
         cloudItem.isLockedByHost =
             row['is_locked'] == true || cloudItem.isLockedByHost;
 
@@ -305,4 +153,45 @@ class CloudSyncService {
       return -1;
     }
   }
-}
+  static Future<bool> _isBspSyncAllowed() async {
+    await HostBspLockService.ensureInitialized();
+    await AfdelingLockService.ensureDefaults();
+    final hideBsp = await HostBspLockService.isBspHidden();
+    final bspUnlocked = await AfdelingLockService.isUnlocked(AfdelingCode.bsp);
+    return !hideBsp && bspUnlocked;
+  }
+
+  static bool _isBspLaporanMap(Map<String, dynamic> map) {
+    final text = [
+      map['koperasi']?.toString(),
+      map['kategoriId']?.toString(),
+      map['kategori_id']?.toString(),
+      map['catatan']?.toString(),
+      map['afdeling']?.toString(),
+      map['items']?.toString(),
+    ].whereType<String>().join(' ');
+    return HostBspLockService.containsBspLabel(text);
+  }
+
+  static Map<String, dynamic> _sanitizeMasterMapForMsm(
+    Map<String, dynamic> raw,
+  ) {
+    final copy = Map<String, dynamic>.from(raw);
+    List<dynamic> filterList(dynamic v, String Function(dynamic) pick) {
+      if (v is! List) return const [];
+      return v.where((e) => !HostBspLockService.containsBspLabel(pick(e))).toList();
+    }
+
+    copy['koperasi'] = filterList(copy['koperasi'], (e) => e?.toString() ?? '');
+    copy['mandor'] = filterList(copy['mandor'], (e) => e?.toString() ?? '');
+    copy['pemanen'] = filterList(copy['pemanen'], (e) => e?.toString() ?? '');
+    copy['blokMaster'] = filterList(
+      copy['blokMaster'],
+      (e) => e is Map ? (e['kodeBlok']?.toString() ?? e.toString()) : e.toString(),
+    );
+    copy['kategori'] = filterList(
+      copy['kategori'],
+      (e) => e is Map ? (e['nama']?.toString() ?? e.toString()) : e.toString(),
+    );
+    return copy;
+  }
