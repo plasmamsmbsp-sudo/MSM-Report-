@@ -148,7 +148,8 @@ class CloudSyncService {
     );
     return copy;
   }
-    static Future<bool> pushMasterDataToCloud({String? afdelingId}) async {
+
+  static Future<bool> pushMasterDataToCloud({String? afdelingId}) async {
     try {
       final url = await getCloudUrl();
       final key = await getAnonKey();

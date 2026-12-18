@@ -36,19 +36,6 @@ class StorageService {
   static bool _isBspString(String? value) =>
       HostBspLockService.containsBspLabel(value);
 
-  static bool _isBspBlok(BlokMasterConfig blok) =>
-      _isBspString(blok.kodeBlok);
-
-  static bool _isBspKaryawan(KaryawanKemandoran item) {
-    final map = item.toMap();
-    final combined = [
-      map['nama']?.toString(),
-      map['koperasi']?.toString(),
-      map['kemandoran']?.toString(),
-    ].whereType<String>().join(' ');
-    return _isBspString(combined);
-  }
-
   static bool _isBspLaporan(RealisasiLaporan lap) {
     return _isBspString(lap.koperasi) ||
         _isBspString(lap.kategoriId) ||
@@ -60,16 +47,6 @@ class StorageService {
               _isBspString(row.periodeLabel) ||
               _isBspString(row.ketHari),
         );
-  }
-
-  static bool _isBspLaporanAbsensi(LaporanAbsensiHarian lap) {
-    final map = lap.toMap();
-    final combined = [
-      map['kemandoran']?.toString(),
-      map['afdeling']?.toString(),
-      map['catatan']?.toString(),
-    ].whereType<String>().join(' ');
-    return _isBspString(combined);
   }
 
   static Future<void> migrateLegacyIfNeeded() async {
@@ -130,8 +107,7 @@ class StorageService {
     if (!await _isAfdelingAllowed(id)) return [];
 
     final prefs = await SharedPreferences.getInstance();
-    final key = AfdelingRegistryService.keyKategori(id);
-    final raw = prefs.getString(key);
+    final raw = prefs.getString(AfdelingRegistryService.keyKategori(id));
     if (raw == null) {
       final defaults = _defaultKategori();
       await saveKategoriList(defaults, afdelingId: id);
@@ -204,8 +180,7 @@ class StorageService {
     if (!await _isAfdelingAllowed(id)) return [];
 
     final prefs = await SharedPreferences.getInstance();
-    final key = AfdelingRegistryService.keyKoperasi(id);
-    final raw = prefs.getString(key);
+    final raw = prefs.getString(AfdelingRegistryService.keyKoperasi(id));
     if (raw == null) {
       final profiles = await AfdelingRegistryService.getProfiles();
       final profile = profiles.firstWhere(
@@ -408,7 +383,8 @@ class StorageService {
       return false;
     }
   }
-   static Future<List<RealisasiLaporan>> getLaporanList({
+
+  static Future<List<RealisasiLaporan>> getLaporanList({
     String? afdelingId,
   }) async {
     await migrateLegacyIfNeeded();

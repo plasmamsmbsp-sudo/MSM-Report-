@@ -2,11 +2,11 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AfdelingProfile {
-  final String id; // contoh: 'msm', 'bsp', 'afd_1734500000'
-  final String kode; // contoh: 'MSM', 'BSP', 'AFD3'
-  final String nama; // contoh: 'Plasma MSM', 'Plasma BSP'
-  final String estate; // contoh: 'PT.STN'
-  final String koperasiDefault; // contoh: 'KOP. MSM'
+  final String id;
+  final String kode;
+  final String nama;
+  final String estate;
+  final String koperasiDefault;
   final bool isProtectedByHostPin;
   final bool isBuiltin;
 
